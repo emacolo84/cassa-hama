@@ -334,7 +334,7 @@ const cfg=()=>S.config.app||{id:'app',listino:{...DEFAULT_LISTINO},mercatoId:nul
 const listino=()=>({...DEFAULT_LISTINO,...(cfg().listino||{})});
 function put(c,obj){obj.u=Date.now();S[c][obj.id]=obj;save();schedulePush()}
 function setCfg(patch){put('config',{...cfg(),...patch,id:'app'})}
-const mercatoAttuale=()=>{const id=cfg().mercatoId;const m=id&&S.mercati[id];return m&&!m.del?m:null};
+const mercatoAttuale=()=>{const id=cfg().mercatoId;const m=id&&S.mercati[id];return m&&!m.del&&!m.chiuso?m:null};
 function apriMercato(nome,data){const m={id:uid(),nome:nome||'Mercatino',data:data||todayISO()};put('mercati',m);setCfg({mercatoId:m.id});return m}
 const venditeDi=mid=>live('vendite').filter(v=>v.mercatoId===mid).sort((a,b)=>b.ts-a.ts);
 const somma=arr=>Math.round(arr.reduce((s,v)=>s+(v.prezzo||0),0)*100)/100;
@@ -440,7 +440,7 @@ function importa(file){
 /* ---------- Vendita ---------- */
 let cliente=[],clienteTimer=null,toastTimer=null;
 function vendi({prodottoId=null,setId=null,items=null,nome,taglia,prezzo,mercatoId=null}){
-  let m=mercatoId?S.mercati[mercatoId]:mercatoAttuale();if(!m)m=apriMercato();
+  let m=mercatoId?S.mercati[mercatoId]:mercatoAttuale();if(m&&m.chiuso){toast('Questo mercatino è chiuso: riapritelo da Incassi');return}if(!m)m=apriMercato();
   const v={id:uid(),prodottoId,nome,taglia,prezzo,ts:mercatoId?tsPosteriori(m):Date.now(),mercatoId:m.id};if(setId){v.setId=setId;v.items=items}
   if(mercatoId)v.dopo=true;
   put('vendite',v);
@@ -477,6 +477,7 @@ function renderCliente(){
 
 /* ---------- Viste ---------- */
 let cercaCat='',filtroTipo='tutte',confirmMerc=null,confirmRefill=null;
+let confirmChiudi=false;
 let tab='vendi',filtro='tutte',cerca='',selMercato=null,confirmDel=null;
 try{const t=localStorage.getItem(LS+'-tab');if(['vendi','incassi','refill','catalogo','spese','memo','materiali'].includes(t))tab=t}catch(e){}
 const view=document.getElementById('view');
@@ -489,6 +490,9 @@ function viewVendi(){
   const old=m&&m.data!==todayISO();
   let h='<section class="market"><div class="market-head"><button class="market-name" id="editMercato"><span class="eyebrow">'+(m?esc(dayLabel(m.data)):'Oggi')+'</span><strong>'+(m?esc(m.nome):'Mercatino di oggi')+'</strong></button><div class="total num">'+fmt(somma(vs))+'<small>'+vs.length+(vs.length===1?' pezzo venduto':' pezzi venduti')+'</small></div></div>';
   if(old)h+='<div class="banner"><span>Il mercatino aperto è di '+esc(dayLabel(m.data))+'.</span><button class="btn sm primary" id="nuovoOggi">Apri quello di oggi</button></div>';
+  if(m)h+=confirmChiudi
+    ?'<div class="banner"><span>Chiudere “'+esc(m.nome)+'”? Non si potranno più registrare vendite in questo mercatino. Le vendite fatte restano in Incassi.</span><div class="row-btns"><button class="btn sm" id="chiudiNo">Annulla</button><button class="btn sm danger" id="chiudiOk">Chiudi mercatino</button></div></div>'
+    :'<button class="btn ghost sm" id="chiudiAsk" style="margin-top:8px;width:100%">Chiudi mercatino</button>';
   h+='</section>';
   h+='<h2>Vendita rapida</h2><p class="sub">Un tocco registra un pezzo al prezzo di listino.</p><div class="quick">';
   SIZES.forEach(s=>{h+='<button class="qbtn c-'+s.k+'" data-quick="'+s.k+'"><span class="row">'+bead(s.k,18)+s.l+'</span><span class="price num">'+fmt(L[s.k])+'</span></button>'});
@@ -496,9 +500,16 @@ function viewVendi(){
   h+='</div>';
   const prods=live('prodotti').sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
   const sets=live('set').sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
-  if(sets.length){
+  // Ricerca in alto, sotto la vendita rapida: filtra creazioni e set
+  const q=cerca.trim().toLowerCase();
+  if(prods.length)h+='<div class="tools" style="margin-top:14px"><input class="search" id="cerca" type="search" placeholder="Cerca una creazione o un set" value="'+esc(cerca)+'" autocomplete="off"></div>';
+  let chips='<div class="tools"><div class="chips"><button class="chip" data-filtro="tutte" aria-pressed="'+(filtro==='tutte')+'">Tutte</button>';
+  SIZES.forEach(s=>{chips+='<button class="chip" data-filtro="'+s.k+'" aria-pressed="'+(filtro===s.k)+'">'+bead(s.k,12)+s.l+'</button>'});
+  chips+='</div></div>';
+  const setsV=q?sets.filter(st=>((st.nome||'').toLowerCase().includes(q))||setInfo(st).pezzi.some(p=>((p.nome||'')+' '+(p.tipo||'')).toLowerCase().includes(q))):sets;
+  if(setsV.length){
     h+='<div class="h2row"><h2>I nostri set</h2><button class="btn sm" data-newset="1">+ Crea set</button></div><div class="grid">';
-    sets.forEach(st=>{const i=setInfo(st);const oggi=vs.filter(v=>v.setId===st.id).length;
+    setsV.forEach(st=>{const i=setInfo(st);const oggi=vs.filter(v=>v.setId===st.id).length;
       const out=i.pezzi.some(p=>{const r=rimasti(p);return r!=null&&r<=0});
       h+='<button class="tile'+(out?' is-out':'')+'" data-sellset="'+esc(st.id)+'"><div class="ph">'+mosaic(i.pezzi)+(oggi?'<span class="badge l sold">×'+oggi+'</span>':'')+(out?'<span class="badge r out">Pezzo esaurito</span>':'')+'</div><div class="meta"><span class="name">'+esc(st.nome)+'</span><span class="pr">'+bead('set',12)+i.pezzi.length+' pezzi · <b class="num">'+fmt(i.prezzo)+'</b>'+(i.somma>i.prezzo?' <span class="old num">'+fmt(i.somma)+'</span>':'')+'</span></div></button>'});
     h+='</div>';
@@ -508,11 +519,7 @@ function viewVendi(){
     h+='<div class="card empty"><span class="beadrow"><i class="bead c-mini"></i><i class="bead c-piccoli"></i><i class="bead c-medi"></i></span><div>Aggiungete le creazioni nel Catalogo, con foto e pezzi disponibili: qui le vendete con un tocco e vedete quali vanno di più.</div><button class="btn primary" data-goto="catalogo">Aggiungi la prima creazione</button></div>';
     return h;
   }
-  h+='<div class="tools"><input class="search" id="cerca" type="search" placeholder="Cerca una creazione" value="'+esc(cerca)+'" autocomplete="off"><div class="chips">';
-  h+='<button class="chip" data-filtro="tutte" aria-pressed="'+(filtro==='tutte')+'">Tutte</button>';
-  SIZES.forEach(s=>{h+='<button class="chip" data-filtro="'+s.k+'" aria-pressed="'+(filtro===s.k)+'">'+bead(s.k,12)+s.l+'</button>'});
-  h+='</div></div>';
-  const q=cerca.trim().toLowerCase();
+  h+=chips;
   const list=prods.filter(p=>(filtro==='tutte'||p.taglia===filtro)&&(!q||((p.nome||'')+' '+(p.tipo||'')).toLowerCase().includes(q)));
   if(!list.length)return h+'<div class="card empty">Nessuna creazione trovata.</div>';
   h+='<div class="grid" id="grid">';
@@ -534,7 +541,7 @@ function viewIncassi(){
   const tutte=live('vendite');const totAll=somma(tutte);
   let h='<h2>Incassi</h2><section class="balance"><div><span class="eyebrow">Totale di tutti i mercatini</span><div class="saldo num">'+fmt(totAll)+'</div></div><div class="io num"><div><span class="eyebrow">Pezzi venduti</span><b>'+tutte.length+'</b></div><div><span class="eyebrow">Mercatini</span><b>'+mercati.length+'</b></div></div></section>';
   h+='<h2>Singolo mercatino</h2><select class="select" id="selMercato" aria-label="Mercatino">';
-  mercati.forEach(m=>{h+='<option value="'+esc(m.id)+'"'+(m.id===selMercato?' selected':'')+'>'+esc(m.nome)+' · '+esc(dayLabel(m.data))+' · '+fmt(somma(venditeDi(m.id)))+'</option>'});
+  mercati.forEach(m=>{h+='<option value="'+esc(m.id)+'"'+(m.id===selMercato?' selected':'')+'>'+esc(m.nome)+' · '+esc(dayLabel(m.data))+' · '+fmt(somma(venditeDi(m.id)))+(m.chiuso?' · chiuso':'')+'</option>'});
   const nV=vs.length,nS=live('spese').filter(x=>x.mercatoId===selMercato).length;
   h+='</select>'+(confirmMerc===selMercato
     ?'<div class="banner" style="margin-top:10px"><span>Eliminare questo mercatino e le sue '+nV+(nV===1?' vendita':' vendite')+'?'+(nS?(nS===1?' La spesa collegata resta in Spese.':' Le '+nS+' spese collegate restano in Spese.'):'')+'</span><div class="row-btns"><button class="btn sm" id="mDelNo">Annulla</button><button class="btn sm danger" id="mDelOk">Elimina</button></div></div>'
@@ -554,7 +561,7 @@ function viewIncassi(){
     top.forEach((t,i)=>{const p=t.pid&&S.prodotti[t.pid]||t.sid&&S.set[t.sid]&&{nome:S.set[t.sid].nome,taglia:'set'};h+='<div class="li"><span class="rank">'+(i+1)+'</span><span class="thumb">'+imgOr(p||{taglia:t.taglia},20)+'</span><div class="grow"><b>'+esc(p?p.nome:t.nome)+'</b><small>'+esc(SIZE_L[t.taglia]||'')+'</small></div><span class="amt num">'+t.n+' pz · '+fmt(t.e)+'</span></div>'});
     h+='</div>'}
   // elenco vendite
-  h+='<div class="h2row"><h2>Vendite di questo mercatino</h2><button class="btn sm" id="addVendita">+ Aggiungi vendita</button></div><div class="card list">';
+  h+='<div class="h2row"><h2>Vendite di questo mercatino</h2>'+(S.mercati[selMercato]&&S.mercati[selMercato].chiuso?'<button class="btn sm" id="riapriMerc">Riapri mercatino</button>':'<button class="btn sm" id="addVendita">+ Aggiungi vendita</button>')+'</div><div class="card list">';
   if(!vs.length)h+='<div class="empty">Nessuna vendita registrata.</div>';
   vs.forEach(v=>{h+='<div class="li"><span class="thumb">'+imgOr(v.prodottoId&&S.prodotti[v.prodottoId]||{taglia:v.taglia},20)+'</span><div class="grow"><b>'+esc(v.nome)+'</b><small class="num">'+timeLabel(v.ts)+' · '+esc(SIZE_L[v.taglia]||'')+'</small></div><span class="amt num">'+fmt(v.prezzo)+'</span>'+(confirmDel===v.id?'<button class="btn danger sm" data-del="'+esc(v.id)+'">Elimina</button>':'<button class="icon-btn" aria-label="Elimina vendita" data-askdel="'+esc(v.id)+'"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>')+'</div>'});
   h+='</div>';
@@ -699,6 +706,10 @@ view.addEventListener('click',e=>{
   if(t.dataset.del){const v=S.vendite[t.dataset.del];if(v){put('vendite',{...v,del:true});cliente=cliente.filter(x=>x!==v.id)}confirmDel=null;render();toast('Vendita eliminata',()=>{put('vendite',{...v,del:false});render()});return}
   if(t.dataset.edit){openProdotto(S.prodotti[t.dataset.edit]);return}
   if(t.id==='editMercato'){openMercato();return}
+  if(t.id==='chiudiAsk'){confirmChiudi=true;render();return}
+  if(t.id==='chiudiNo'){confirmChiudi=false;render();return}
+  if(t.id==='chiudiOk'){chiudiMercato();return}
+  if(t.id==='riapriMerc'){riapriMercato(selMercato);return}
   if(t.id==='nuovoOggi'){apriMercato();render();toast('Aperto il mercatino di oggi');return}
   if(t.id==='nuovaCreazione'){openProdotto(null);return}
   if(t.id==='personalizza'){openPersonalizza();return}
@@ -741,6 +752,15 @@ function openMercato(){
   });
 }
 
+function chiudiMercato(){
+  const m=mercatoAttuale();confirmChiudi=false;if(!m){render();return}
+  put('mercati',{...m,chiuso:true});setCfg({mercatoId:null});cliente=[];render();
+  toast('Mercatino “'+m.nome+'” chiuso',()=>{put('mercati',{...S.mercati[m.id],chiuso:false});setCfg({mercatoId:m.id});render()});
+}
+function riapriMercato(id){
+  const m=S.mercati[id];if(!m)return;
+  put('mercati',{...m,chiuso:false});setCfg({mercatoId:m.id});cliente=[];render();toast('Mercatino “'+m.nome+'” riaperto: le vendite da Vendi finiscono qui');
+}
 function openModificaMercato(id){
   const m=S.mercati[id];if(!m)return;
   const attuale=cfg().mercatoId===m.id;
@@ -753,8 +773,9 @@ function openModificaMercato(id){
     el.querySelector('#eChiudi').onclick=closeSheet;
     el.querySelector('#eSalva').onclick=()=>{
       const nome=el.querySelector('#eNome').value.trim()||m.nome;const data=el.querySelector('#eData').value||m.data;
-      put('mercati',{...S.mercati[m.id],nome,data});
-      const a=el.querySelector('#eAtt');if(a&&a.checked){setCfg({mercatoId:m.id});cliente=[]}
+      const a=el.querySelector('#eAtt');const att=a&&a.checked;
+      put('mercati',{...S.mercati[m.id],nome,data,...(att?{chiuso:false}:{})});
+      if(att){setCfg({mercatoId:m.id});cliente=[]}
       closeSheet();render();toast('Mercatino aggiornato')};
     setTimeout(()=>el.querySelector('#eNome').focus(),50);
   });
